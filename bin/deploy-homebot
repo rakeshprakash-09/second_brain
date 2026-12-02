@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Copy the homebot scripts and the two Brain skills from this repo to homebot, then diff them. DRY=1 only shows the diff.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+HOST=${HOMEBOT_HOST:-homebot}
+SCRIPTS=(brain-sync.sh ingest-hermes.py brain-status brain-topics)
+SKILLS=(brain-save brain-recall)
+if [ -z "${DRY:-}" ]; then
+  for f in "${SCRIPTS[@]}"; do rsync -t "homebot/$f" "$HOST:.hermes/scripts/$f"; done
+  ssh "$HOST" "chmod +x ~/.hermes/scripts/{$(IFS=,; echo "${SCRIPTS[*]}")}"
+  for s in "${SKILLS[@]}"; do rsync -rt "homebot/skills/$s/" "$HOST:.hermes/skills/$s/"; done
+fi
+bad=0
+for f in "${SCRIPTS[@]}"; do ssh "$HOST" "cat ~/.hermes/scripts/$f" | diff -q - "homebot/$f" >/dev/null || { echo "DIFF $f"; bad=1; }; done
+for s in "${SKILLS[@]}"; do ssh "$HOST" "cat ~/.hermes/skills/$s/SKILL.md" | diff -q - "homebot/skills/$s/SKILL.md" >/dev/null || { echo "DIFF skills/$s"; bad=1; }; done
+[ $bad = 0 ] && echo "homebot matches the repo"
+exit $bad

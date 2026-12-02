@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Run the tests, copy the Dashboard code to Homebot (it holds `replica_probe.py`, which the Master copy starts over SSH), and restart the Dashboard here on WSL.
+# A failing test stops the deploy. The Dashboard on WSL runs from this repository, so it needs no copy.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+HOST=${DASHBOARD_HOST:-homebot}
+
+python3 -m unittest discover -s dashboard -p 'test_*.py'
+
+ssh "$HOST" 'mkdir -p ~/agent-brain-dashboard'
+rsync -rt --delete --exclude='__pycache__' --exclude='test_*.py' --exclude='*.service' --exclude='static' dashboard/ "$HOST":agent-brain-dashboard/
+mkdir -p ~/.config/systemd/user
+install -m 0644 dashboard/agent-brain-dashboard.service ~/.config/systemd/user/
+systemctl --user daemon-reload && systemctl --user enable agent-brain-dashboard && systemctl --user restart agent-brain-dashboard
+sleep 2
+systemctl --user is-active agent-brain-dashboard

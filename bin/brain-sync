@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Start the Brain sync on homebot over SSH. The sync always runs on the Replica; the Master crontab and the Hermes scheduler both start it.
+# DRY=1 brain-sync shows the plan only.
+# Homebot adds the timestamps. Output goes to the terminal and to ~/brain/sync.log (the sync moves only *.md files, so the log stays local).
+set -o pipefail
+LOG="$HOME/brain/sync.log"
+ssh -o BatchMode=yes -o ConnectTimeout=8 "${BRAIN_REPLICA:-homebot}" "${DRY:+DRY=1} ~/.hermes/scripts/brain-sync.sh" 2>&1 | tee -a "$LOG"
+rc=${PIPESTATUS[0]}
+printf '%s exit %s\n' "$(date -Is)" "$rc" >> "$LOG"
+# Warn about files the sync skips: a Note or digest whose name lacks the Owner (YYYY-MM-DD-claude|hermes-...). They stay on this laptop only.
+(cd "$HOME/brain" && find notes sessions -maxdepth 1 -type f -regextype posix-extended ! -regex '.*/[0-9]{4}-[0-9]{2}-[0-9]{2}-(claude|hermes)-.*\.md' | sed 's/^/WARN not synced, name has no Owner: /' | sed "s|^|$(date -Is) |") >> "$LOG"
+# History: one commit for each run that changed a file, so a bad overwrite or delete can be undone. It runs when the sync fails too.
+# The history has a second copy on homebot (~/brain-history.git). A push that fails is sent with the next commit.
+git -C "$HOME/brain" add -A
+build=0; git -C "$HOME/brain" diff --cached --quiet -- notes || build=1   # a Note changed: the graph site needs a new build
+git -C "$HOME/brain" diff --cached --quiet || { git -C "$HOME/brain" commit -qm "sync $(date -Is)" \
+  && GIT_SSH_COMMAND="ssh -o BatchMode=yes -o ConnectTimeout=8" git -C "$HOME/brain" push -q homebot main 2>/dev/null; }
+# Graph site (bin/brain-site, served by the Dashboard on port 8789). It builds in the background and never changes the sync result.
+{ [ $build = 1 ] || [ ! -e "$HOME/.cache/brain-quartz/site" ]; } && (setsid "$HOME/bin/brain-site" </dev/null >/dev/null 2>&1 &)
+exit "$rc"

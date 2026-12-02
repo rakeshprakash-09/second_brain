@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# brain-status — one-shot health report for the shared brain (replica/homebot).
+# Reads existing logs; probes the master over SSH only when the last sync didn't succeed.
+set -u
+LOG="$HOME/.hermes/logs/brain-sync.log"
+LOGF="$HOME/.hermes/logs/brain-ingest.log"
+NOW=$(date +%s)
+
+[ -f "$LOG" ] || { echo "no sync log at $LOG — brain-sync cron never ran"; exit 1; }
+
+last_line=$(tail -1 "$LOG")
+last_ok=$(grep "sync ok" "$LOG" | tail -1 || true)
+echo "sync   last run : $last_line"
+if [ -n "$last_ok" ]; then
+    ts=$(awk '{print $4}' <<<"$last_ok")
+    age_h=$(awk -v d=$((NOW - $(date -d "$ts" +%s))) 'BEGIN{printf "%.1f", d/3600}')
+    echo "sync   last ok  : $ts  (${age_h}h ago)"
+    stale=$(awk -v d="$age_h" 'BEGIN{print (d>5) ? 1 : 0}')
+else
+    echo "sync   last ok  : NEVER — no successful sync in the log"
+    stale=1
+fi
+
+if [ -f "$HOME/brain/.last_ingest_hermes" ]; then
+    ing=$(cut -d. -f1 "$HOME/brain/.last_ingest_hermes")
+    age_i=$(awk -v d=$((NOW - ing)) 'BEGIN{printf "%.1f", d/3600}')
+    echo "ingest newest  : the newest digested Hermes session ended ${age_i}h ago (the job runs every 2 h)"
+else
+    echo "ingest last run : no state file"
+    age_i=99
+    stale=1
+fi
+
+for d in notes sessions inbox; do
+    printf "brain %-8s: %s files\n" "$d" "$(find "$HOME/brain/$d" -name '*.md' 2>/dev/null | wc -l)"
+done
+
+# Distinguish "laptop asleep" from "sync key rejected" (both print `master offline`).
+if ! grep -q "sync ok" <<<"$last_line"; then
+    if ssh -i "$HOME/.ssh/brain_ed25519" -p 2222 -o BatchMode=yes -o IdentitiesOnly=yes \
+        -o ConnectTimeout=8 "${BRAIN_MASTER:-user@laptop}" true 2>/dev/null; then
+        echo "master reachable NOW — sync itself failing, check ~/.hermes/scripts/brain-sync.sh"
+        stale=1
+    else
+        echo "master unreachable — laptop asleep/off or SSH refused (rc=$?)"
+    fi
+fi
+
+if [ "$stale" -eq 1 ]; then
+    echo "STATUS: STALE — brain replica is not syncing"
+else
+    echo "STATUS: OK"
+fi

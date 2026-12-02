@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+"""brain-doctor: check the rules of ~/brain on the master. Exit 1 on any FAIL. Reads only; changes nothing."""
+import datetime, re, subprocess, sys, time
+from pathlib import Path
+
+BRAIN = Path(sys.argv[1]) if len(sys.argv) > 1 else Path.home() / 'brain'
+TOPICS = Path(__file__).with_name('brain-topics')  # a script with CLI code at module level: call it, never import it
+OWNER = re.compile(r'\d{4}-\d{2}-\d{2}-(claude|hermes)-.*\.md')
+SYNC_MAX_H, SITE_LAG_H = 3, 2  # the master sync runs every 15 minutes; no digest check: Hermes has days with no session, the Dashboard shows the Ingest job
+
+
+def field(text, key):
+    m = re.search(rf'(?m)^{key}:(.*)$', text[4:].partition('\n---')[0]) if text.startswith('---\n') else None
+    return m[1].strip() if m else ''
+
+
+def problems(brain, now=None):
+    now = now or time.time()
+    out = []
+    notes = sorted((brain / 'notes').glob('*.md'))
+    for d in ('notes', 'sessions'):
+        out += [f'not synced, name has no Owner: {d}/{f.name}' for f in sorted((brain / d).glob('*.md')) if not OWNER.fullmatch(f.name)]
+    for f in notes:
+        text = f.read_text(errors='replace')
+        if subprocess.run([sys.executable, str(TOPICS), str(f)], capture_output=True).returncode:
+            out.append(f'more than 6 topics: {f.name}')
+        for s in filter(None, (x.strip() for x in field(text, 'supersedes').split(','))):
+            if not (brain / 'notes' / s).exists():
+                out.append(f'supersedes target missing: {f.name} -> {s}')
+        target = Path(field(text, 'checks')).expanduser() if field(text, 'checks') else None
+        if target and target.exists():
+            try:
+                day = datetime.datetime.strptime(field(text, 'verified') or field(text, 'date'), '%Y-%m-%d').timestamp() + 86400
+            except ValueError:
+                continue
+            if target.stat().st_mtime > day:
+                out.append(f'checked path changed after the Note: {f.name} -> {target}')
+    log = brain / 'sync.log'
+    ok = [l for l in log.read_text().splitlines() if l.endswith(' exit 0')] if log.exists() else []
+    if not ok or now - datetime.datetime.fromisoformat(ok[-1].split()[0]).timestamp() > SYNC_MAX_H * 3600:
+        out.append(f'no successful sync in {SYNC_MAX_H} hours (sync.log)')
+    site = Path.home() / '.cache' / 'brain-quartz' / 'site'
+    newest = max((f.stat().st_mtime for f in notes), default=0)
+    if not site.exists() or newest - site.resolve().stat().st_mtime > SITE_LAG_H * 3600:
+        out.append(f'graph site missing or {SITE_LAG_H} hours older than the newest Note (run ~/bin/brain-site, log ~/.cache/brain-quartz/build.log)')
+    return out
+
+
+if __name__ == '__main__':
+    found = problems(BRAIN)
+    for p in found:
+        print('FAIL', p)
+    print(f'{len(found)} problems' if found else 'ok')
+    sys.exit(bool(found))

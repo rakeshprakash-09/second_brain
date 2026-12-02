@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# Digest new Claude Code sessions (~/.claude/projects/**/*.jsonl) into ~/brain/sessions/
+# Incremental: only files newer than the watermark; skips sessions still live (modified <10 min ago).
+set -euo pipefail
+export PATH="$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin"
+
+BRAIN="$HOME/brain"
+STAMP="${BRAIN_STAMP:-$BRAIN/.last_ingest}"  # BRAIN_STAMP + BRAIN_PROJECTS: redo chosen sessions with no change to the real watermark
+mkdir -p "$BRAIN/sessions"
+exec 8>"$BRAIN/.ingest.lock"; flock -n 8 || { echo "ingest already running"; exit 0; }
+PROJECTS="${BRAIN_PROJECTS:-$HOME/.claude/projects}"
+# First run digests only new sessions. BRAIN_BACKFILL=1 digests every old session too (costs money).
+[ -f "$STAMP" ] || { [ -n "${BRAIN_BACKFILL:-}" ] && touch -d '@0' "$STAMP" || touch "$STAMP"; }
+# New watermark is 10 min back so live sessions skipped below are retried on the next run.
+NEXT=$(mktemp); touch -d '10 minutes ago' "$NEXT"
+
+mapfile -t FILES < <(find "$PROJECTS" -name '*.jsonl' -newer "$STAMP" 2>/dev/null)
+failed=0
+for f in "${FILES[@]}"; do
+  [ -n "$(find "$f" -mmin -10)" ] && continue
+  # Subagents live at <project>/<session>/subagents/agent-<id>.jsonl: name them by project and agent id.
+  rel=${f#"$PROJECTS"/}
+  proj=$(printf '%s\n' "${rel%%/*}" | tr 'A-Z' 'a-z' | tr -c 'a-z0-9\n' '-' | sed 's/--*/-/g;s/^-//;s/-$//')
+  id=$(basename "$f" .jsonl); id=${id#agent-}
+  day=$(date -r "$f" +%F)  # session date, not run date: "newer wins" needs the real date
+  short="claude-${proj}-${id:0:8}.md"
+  out="$BRAIN/sessions/${day}-$short"
+  # Digest again only when the session went on after its digest. The old digest can carry an older date.
+  old=$(find "$BRAIN/sessions" -name "????-??-??-$short" | head -n1)
+  [ -n "$old" ] && [ ! "$f" -nt "$old" ] && continue
+
+  # shortcut: first 3000 chars per message / 60K per transcript (first 20K + last 40K, the fix is usually at the end); enough for digests
+  txt=$(python3 - "$f" <<'PY'
+import json, sys
+msgs = []
+for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
+    try:
+        d = json.loads(line)
+    except ValueError:
+        continue
+    m = d.get("message") or {}
+    role = m.get("role") or d.get("type")
+    c = m.get("content")
+    if isinstance(c, list):
+        # Claude Code puts <system-reminder> parts before the prompt: drop those parts, keep the prompt.
+        c = " ".join(t for t in (p.get("text", "") for p in c if isinstance(p, dict) and p.get("type") == "text")
+                     if not t.lstrip().startswith("<"))
+    if isinstance(c, str) and c.strip() and role in ("user", "assistant"):
+        body = c.strip()
+        if body.startswith("<"):
+            continue  # tool scaffolding, not conversation
+        if not msgs and body.startswith("Digest this Claude Code session transcript"):
+            sys.exit(0)  # an old ingest call saved as a session, not real work
+        msgs.append(f"{role}: {body[:3000]}")
+txt = "\n\n".join(msgs)
+print(txt if len(txt) <= 60000 else txt[:20000] + "\n\n[... the middle of the session is cut ...]\n\n" + txt[-40000:])
+PY
+)
+  [ -z "$txt" ] && continue
+
+  tmp=$(mktemp)
+  printf '%s' "$txt" | claude -p "Digest this Claude Code session transcript into a markdown note for a personal knowledge base. Output ONLY the note, starting with the line '---'. Use exactly this structure:
+---
+date: $day
+agent: claude
+topics: at most 6 comma-separated topics
+---
+# <short title>
+## Summary
+2-3 lines, phrased as the question future-me would ask to find this.
+## Atoms
+- EXACT commands, error messages, fixes that worked, file paths
+- Decisions made + one-line why
+Be terse. Do not invent anything not in the transcript.
+Use an existing topic when one fits. Existing topics: $("$HOME/bin/brain-topics" | sed 's/^ *[0-9]* //' | paste -sd, -)" \
+    --model haiku --max-budget-usd 0.10 --no-session-persistence > "$tmp" 2>/dev/null \
+    && [ -s "$tmp" ] && sed -i "0,/^date: .*/s//date: $day/" "$tmp" && mv "$tmp" "$out" && "$HOME/bin/brain-topics" --trim "$out" && echo "wrote $out" \
+    || { rm -f "$tmp"; failed=1; echo "$(date -Is) claude -p FAILED on $f"; }
+  if [ -n "$old" ] && [ "$old" != "$out" ] && [ -f "$out" ]; then rm -f "$old"; fi  # the new digest replaces the one with the older date
+done
+
+# Keep the old watermark after a failure, so the next run retries the failed session.
+if [ "$failed" = 0 ]; then mv "$NEXT" "$STAMP"; else rm -f "$NEXT"; fi
+echo "$(date -Is) ingest done: ${#FILES[@]} candidate(s)"

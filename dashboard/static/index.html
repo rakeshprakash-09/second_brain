@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent Brain</title>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<main class="page" id="app"><p class="finding">Loading…</p></main>
+<dialog class="reader" id="reader" aria-labelledby="r-title"><h2 id="r-title"></h2><div class="meta" id="r-meta"></div><div id="r-body"></div>
+  <form method="dialog"><button>Close</button></form></dialog>
+<nav id="proto" aria-label="Fixture scenario" hidden>Fixtures
+  <select id="scen" aria-label="Data scenario">
+    <option value="mixed">Mixed</option><option value="ok">All OK</option>
+    <option value="offline">Master offline</option><option value="failed">Sync failed</option>
+  </select>
+</nav>
+<script src="/static/charts.js"></script>
+<script src="/static/text.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,13 @@
+[Unit]
+Description=Agent Brain Dashboard and graph site (tailnet and localhost, read-only)
+After=network-online.target tailscaled.service
+
+[Service]
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 %h/projects/second_brain/dashboard/server.py
+Restart=on-failure
+RestartSec=30
+WorkingDirectory=%h
+
+[Install]
+WantedBy=default.target

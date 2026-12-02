@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Build the Quartz graph site from ~/brain/notes. The Dashboard serves it on port 8789 from the link ~/.cache/brain-quartz/site.
+# The new build replaces the link in one step, so the old site stays up while a build runs and after a failed build.
+# Log: ~/.cache/brain-quartz/build.log (not in ~/brain, which is a git repository).
+set -euo pipefail
+REPO=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
+ROOT=$HOME/.cache/brain-quartz SRC=$ROOT/quartz PIN=7ef986a16b29b40550cb88f1782e7f02a4e14d9f
+export npm_config_engine_strict=false PATH=/usr/local/bin:/usr/bin:/bin  # npm 9 is older than Quartz asks; cron has a short PATH
+mkdir -p "$ROOT"
+exec 9>"$ROOT/lock"; flock -n 9 || exit 0   # one build at a time
+exec >>"$ROOT/build.log" 2>&1
+echo "== $(date -Is) build"
+if [ ! -d "$SRC/.git" ]; then
+  git clone -q https://github.com/jackyzha0/quartz.git "$SRC"
+  git -C "$SRC" checkout -q "$PIN"
+  (cd "$SRC" && npm ci)
+fi
+cp "$REPO/quartz/quartz.config.yaml" "$SRC/"
+cp "$REPO/quartz/custom.scss" "$SRC/quartz/styles/custom.scss"
+python3 "$REPO/quartz/prep-content.py" "$SRC/content"
+NEW=$ROOT/site-$(date +%s)
+(cd "$SRC" && timeout 600 npx quartz build -o "$NEW")
+mkdir -p "$NEW/static/brain" && cp "$REPO"/quartz/brain-graph/* "$NEW/static/brain/"   # the graph script, its style and force-graph (MIT)
+V=$(basename "$NEW")   # a new address on each build, so no browser keeps an old script
+find "$NEW" -name '*.html' -exec sed -i "s|</head>|<link rel=\"stylesheet\" href=\"/static/brain/brain-graph.css?v=$V\" data-persist><script defer src=\"/static/brain/force-graph.min.js?v=$V\" data-persist></script><script defer src=\"/static/brain/brain-graph.js?v=$V\" data-persist></script></head>|" {} +
+ln -sfn "$NEW" "$ROOT/site.new" && mv -T "$ROOT/site.new" "$ROOT/site"
+ls -d "$ROOT"/site-* | head -n -2 | xargs -r rm -rf   # keep the two newest builds
+echo "== done $(date -Is)"
